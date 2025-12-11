@@ -3,6 +3,20 @@ import { Template, StepConfig, FormField, TemplateId, StepType } from './types';
 // Exporter aussi les constantes UI
 export * from './constants/ui';
 
+// Emails prédéfinis pour la circulaire
+export const PREDEFINED_EMAILS = [
+  { name: 'Bruno REYNES', email: 'breynes@fo-metaux.fr' },
+  { name: 'Eric KELLER', email: 'ekeller@fo-metaux.fr' },
+  { name: 'Edwin LIARD', email: 'eliard@fo-metaux.fr' },
+  { name: 'Gérard CIANNARELLA', email: 'gciannarella@fo-metaux.fr' },
+  { name: 'Géraldine GOMIZ', email: 'ggomiz@fo-metaux.fr' },
+  { name: 'Jean-Yves SABOT', email: 'jysabot@fo-metaux.fr' },
+  { name: 'Nathalie CAPART', email: 'ncapart@fo-metaux.fr' },
+  { name: 'Olivier LEFEBVRE', email: 'olefebvre@fo-metaux.fr' },
+  { name: 'Paul RIBEIRO', email: 'pribeiro@fo-metaux.fr' },
+  { name: 'Valentin RODRIGUEZ', email: 'vrodriguez@fo-metaux.fr' },
+];
+
 export const TEMPLATES: Template[] = [
   {
     id: 'designation',
@@ -22,6 +36,12 @@ export const TEMPLATES: Template[] = [
     description: 'Document personnalisé avec contenu IA',
     image: '/assets/img/custom_template.png'
   },
+  {
+    id: 'circulaire',
+    title: 'Circulaire',
+    description: 'Circulaire d\'informations',
+    image: '/assets/img/circulaire_template.png'
+  },
 ];
 
 export const STEPS: StepConfig[] = [
@@ -33,6 +53,7 @@ export const STEPS: StepConfig[] = [
 // Champs communs à tous les templates
 export const COMMON_FIELDS: FormField[] = [
   { id: 'codeDocument', label: 'Numéro du document', type: 'text', placeholder: 'Ex : DOC-2024-001', required: true, icon: 'description', width: 'half' },
+  { id: 'numeroCourrier', label: 'Numéro de la Circulaire', type: 'text', placeholder: 'Ex: 2025-001', required: true, icon: 'tag', width: 'half' },
   { id: 'entreprise', label: 'Entreprise', type: 'text', placeholder: 'Ex: ACME Corp', required: true, icon: 'business', width: 'half' },
   { id: 'civiliteDestinataire', label: 'Civilité Destinataire', type: 'select', options: ['Monsieur', 'Madame', 'Monsieur et Madame'], required: false, width: 'half' },
   { id: 'nomDestinataire', label: 'Nom Destinataire', type: 'text', placeholder: 'Ex: Dupont', required: false, icon: 'person', width: 'half' },
@@ -42,7 +63,7 @@ export const COMMON_FIELDS: FormField[] = [
   { id: 'cpVille', label: 'Code postal + Ville', type: 'text', placeholder: 'Ex: 75001 Paris', required: false, icon: 'location_city', width: 'half' },
   { id: 'emailDestinataire', label: 'Email Destinataire', type: 'email', placeholder: 'destinataire@exemple.com', required: true, icon: 'email', width: 'half' },
   { id: 'signatureExp', label: 'Secrétaire Fédéral', type: 'select', options: [
-    'Bruno REYNES', 'Eric KELLER', 'Edwin LIARD', 'Gérald CIANNARELLA',
+    'Bruno REYNES', 'Eric KELLER', 'Edwin LIARD', 'Gérard CIANNARELLA',
     'Géraldine GOMIZ', 'Jean-Yves SABOT', 'Nathalie CAPART',
     'Olivier LEFEBVRE', 'Paul RIBEIRO', 'Valentin RODRIGUEZ'
   ], required: true, icon: 'edit', width: 'full' },
@@ -52,11 +73,11 @@ export const COMMON_FIELDS: FormField[] = [
 export const TEMPLATE_SPECIFIC_FIELDS: Record<string, FormField[]> = {
   designation: [
     { id: 'numeroCourrier', label: 'Numéro de Recommandé', type: 'text', placeholder: 'Ex: 2025-001', required: true, icon: 'tag', width: 'half' },
-    { id: 'civiliteDelegue', label: 'Civilité Délégué Nommé', type: 'select', options: ['Monsieur', 'Madame'], required: false, width: 'half' },
-    { id: 'nomDelegue', label: 'Nom Délégué Nommé', type: 'text', placeholder: 'Ex: Martin Dupont', required: true, icon: 'person', width: 'half' },
-    { id: 'emailDelegue', label: 'Email Délégué Nommé', type: 'email', placeholder: 'delegue@exemple.com', required: true, icon: 'email', width: 'half' },
-    { id: 'civiliteRemplace', label: 'Civilité du Remplaçé', type: 'select', options: ['Monsieur', 'Madame'], required: false, width: 'half' },
-    { id: 'nomRemplace', label: 'Nom du Remplaçé', type: 'text', placeholder: 'Ex: Sophie Bernard', required: true, icon: 'person', width: 'half' },
+    { id: 'civiliteDelegue', label: 'Civilité Délégué(e) Nommé(e)', type: 'select', options: ['Monsieur', 'Madame'], required: false, width: 'half' },
+    { id: 'nomDelegue', label: 'Nom Délégué(e) Nommé(e)', type: 'text', placeholder: 'Ex: Martin Dupont', required: true, icon: 'person', width: 'half' },
+    { id: 'emailDelegue', label: 'Email Délégué(e) Nommé(e)', type: 'email', placeholder: 'delegue@exemple.com', required: true, icon: 'email', width: 'half' },
+    { id: 'civiliteRemplace', label: 'Civilité du/de la Remplaçé(e)', type: 'select', options: ['Monsieur', 'Madame'], required: false, width: 'half' },
+    { id: 'nomRemplace', label: 'Nom du/de la Remplaçé(e)', type: 'text', placeholder: 'Ex: Sophie Bernard', required: true, icon: 'person', width: 'half' },
   ],
   negociation: [
     { id: 'objet', label: 'Objet du Mandat', type: 'text', placeholder: 'Ex: Négociation accord temps de travail', required: true, icon: 'subject', width: 'full' },
@@ -64,9 +85,14 @@ export const TEMPLATE_SPECIFIC_FIELDS: Record<string, FormField[]> = {
     { id: 'nomDelegue', label: 'Nom du Mandataire', type: 'text', placeholder: 'Ex: Jean Durand', required: true, icon: 'person', width: 'half' },
     { id: 'emailDelegue', label: 'Email du Mandataire', type: 'email', placeholder: 'mandataire@exemple.com', required: true, icon: 'email', width: 'half' },
   ],
+  circulaire: [
+    { id: 'objet', label: 'Objet de la Circulaire', type: 'text', placeholder: 'Ex: Information importante', required: true, icon: 'subject', width: 'full' },
+    { id: 'circulaireTexteA', label: 'Contenu de la Circulaire', type: 'textarea', placeholder: 'Saisissez le contenu de la circulaire...', required: true, icon: 'description', rows: 8, width: 'full' },
+    { id: 'circulaireTexteB', label: 'Autres contenu', type: 'textarea', placeholder: 'Saisissez d\'autres contenus...', required: true, icon: 'edit_note', rows: 8, width: 'full' },
+  ],
   custom: [
     { id: 'objet', label: 'Objet du Document', type: 'text', placeholder: 'Ex: Demande d\'information', required: true, icon: 'subject', width: 'full' },
-    { id: 'texteIa', label: 'Contenu du Document', type: 'textarea', placeholder: 'Saisissez le contenu du document (minimum 10 caractères pour déclencher l\'IA)...', required: true, icon: 'edit_note', rows: 5, width: 'full' },
+    { id: 'texteIa', label: 'Contenu du Document', type: 'textarea', placeholder: 'Saisissez le contenu du document (minimum 10 caractères pour déclencher l\'IA)...', required: true, icon: 'edit_note', rows: 5, width: 'full', maxLength: 900 },
   ],
 };
 

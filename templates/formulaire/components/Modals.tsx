@@ -16,7 +16,7 @@ const BaseModal: React.FC<BaseModalProps> = ({ isOpen, onClose, title, subtitle,
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-[10001] flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/60 backdrop-blur-sm transition-opacity" onClick={onClose} />
       <div className={`relative bg-[#fdfbff] w-full ${maxWidth} max-h-[90vh] flex flex-col rounded-[28px] shadow-2xl animate-[slideUp_0.3s_ease-out] overflow-hidden`}>
         {/* Header */}
@@ -135,10 +135,18 @@ FO METAUX`;
 
   // Initialiser avec l'email par défaut quand la modal s'ouvre
   React.useEffect(() => {
-    if (isOpen && defaultEmail && !emails.includes(defaultEmail)) {
-      setEmails([defaultEmail]);
+    if (isOpen) {
+      // Réinitialiser la liste d'emails à chaque ouverture
+      if (defaultEmail) {
+        // Si defaultEmail contient plusieurs emails séparés par des virgules (cas de la circulaire)
+        const emailList = defaultEmail.split(',').map(e => e.trim()).filter(e => e && e.includes('@'));
+        setEmails(emailList);
+      } else {
+        setEmails([]);
+      }
+      setInputValue('');
     }
-  }, [isOpen, defaultEmail]);
+  }, [isOpen]); // Ne pas inclure defaultEmail pour éviter les doublons
 
   const removeEmail = (index: number) => {
     setEmails(prev => prev.filter((_, i) => i !== index));
@@ -244,13 +252,25 @@ FO METAUX`;
         </div>
         <div>
            <label className="block text-sm font-bold text-gray-700 mb-2">Message personnalisé (optionnel)</label>
-           <textarea
-             className="w-full bg-[#fdfbff] border-2 border-gray-200 rounded-xl p-4 outline-none focus:border-[#a84383] min-h-[120px]"
-             placeholder="Ajoutez un message personnalisé qui accompagnera le document..."
-             value={message}
-             onChange={(e) => setMessage(e.target.value)}
-             disabled={isSending}
-           ></textarea>
+           <div className="relative">
+             <textarea
+               className="w-full bg-[#fdfbff] border-2 border-gray-200 rounded-xl p-4 pr-10 outline-none focus:border-[#a84383] min-h-[120px] text-black"
+               placeholder="Ajoutez un message personnalisé qui accompagnera le document..."
+               value={message}
+               onChange={(e) => setMessage(e.target.value)}
+               disabled={isSending}
+             ></textarea>
+             {message && (
+               <button
+                 type="button"
+                 onClick={() => setMessage('')}
+                 className="absolute top-2 right-2 flex items-center justify-center w-6 h-6 rounded-full hover:bg-gray-200 transition-colors"
+                 title="Effacer le message"
+               >
+                 <span className="material-icons text-gray-500" style={{ fontSize: '18px' }}>close</span>
+               </button>
+             )}
+           </div>
         </div>
         {isSending && (
           <div className="flex items-center gap-3 p-4 bg-blue-50 rounded-xl">

@@ -1,12 +1,13 @@
 
 import React, { useState, useEffect, useMemo, useCallback, lazy, Suspense } from 'react';
-import { TEMPLATES, STEPS, FORM_FIELDS, TEMPLATE_SPECIFIC_FIELDS } from './constants';
-import { StepType, FormData, FormField } from './types';
+import { TEMPLATES, STEPS, FORM_FIELDS, TEMPLATE_SPECIFIC_FIELDS, COMMON_FIELDS } from './constants';
+import { StepType, FormData, FormField, TemplateId } from './types';
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
 import { Footer } from './components/Footer';
 import { FormStep } from './components/FormStep';
 import { Button } from './components/Button';
+import { UpdateNotification } from './components/UpdateNotification';
 import { generateWordDocument, convertWordToPdf, downloadBlob, base64ToBlob, sendEmailWithPdf } from './api';
 import { Toast, useToast } from './components/Toast';
 import { LoadingOverlay } from './components/Spinner';
@@ -17,9 +18,10 @@ const ShareModal = lazy(() => import('./components/Modals').then(module => ({ de
 
 const App: React.FC = () => {
   const [currentStepIdx, setCurrentStepIdx] = useState(0);
-  const [selectedTemplate, setSelectedTemplate] = useState<string | null>('designation');
+  const [selectedTemplate, setSelectedTemplate] = useState<TemplateId | null>('designation');
   const [formData, setFormData] = useState<FormData>({});
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [sidebarWidth, setSidebarWidth] = useState(280);
   const [generatedWord, setGeneratedWord] = useState<string | null>(null);
   const [pdfBlob, setPdfBlob] = useState<Blob | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
@@ -41,34 +43,96 @@ const App: React.FC = () => {
   // Cache des documents générés par template (évite de régénérer si les données n'ont pas changé)
   const [documentCache, setDocumentCache] = useState<Record<string, { word: string; pdf: Blob; dataHash: string }>>({});
 
+  // État pour le swipe mobile
+  const [touchStart, setTouchStart] = useState<number | null>(null);
+  const [touchEnd, setTouchEnd] = useState<number | null>(null);
+
   // Toast hook
-  const { toast, showSuccess, showError, hideToast } = useToast();
+  const { toast, showSuccess, showError, showInfo, hideToast } = useToast();
 
   // Optimisation: mémoriser les valeurs calculées
-  const currentStep = useMemo(() => STEPS[currentStepIdx], [currentStepIdx]);
+  // Filtrer les steps selon le template (circulaire n'a pas de page signataire)
+  const availableSteps = useMemo(() => {
+    if (selectedTemplate === 'circulaire') {
+      return STEPS.filter(step => step.id !== 'expediteur');
+    }
+    return STEPS;
+  }, [selectedTemplate]);
+
+  const currentStep = useMemo(() => availableSteps[currentStepIdx], [availableSteps, currentStepIdx]);
   const isFirstStep = useMemo(() => currentStepIdx === 0, [currentStepIdx]);
-  const isLastStep = useMemo(() => currentStepIdx === STEPS.length - 1, [currentStepIdx]);
+  const isLastStep = useMemo(() => currentStepIdx === availableSteps.length - 1, [currentStepIdx, availableSteps.length]);
 
   // Vérifier si le formulaire a des données
   const hasData = useMemo(() => Object.keys(formData).length > 0 && selectedTemplate !== null, [formData, selectedTemplate]);
 
-  // Vérifier si tous les champs requis d'une étape sont remplis
+  // Vérifier si le formulaire a des données non vides
+  const hasNonEmptyData = useMemo(() => {
+    return Object.values(formData).some(value => value && value.trim() !== '');
+  }, [formData]);
+
+  // Fonction pour obtenir les champs selon le template et l'étape
+  const getFieldsForStep = useCallback((stepId: StepType): FormField[] => {
+    if (customFieldsOrder[stepId]) {
+      return customFieldsOrder[stepId];
+    }
+
+    if (stepId === 'coordonnees') {
+      if (selectedTemplate === 'circulaire') {
+        // Pour la circulaire, emailDestinataire n'est pas obligatoire
+        return COMMON_FIELDS.filter(f => ['numeroCourrier', 'emailDestinataire'].includes(f.id))
+          .map(field => field.id === 'emailDestinataire' ? { ...field, required: false } : field);
+      } else {
+        return COMMON_FIELDS.filter(f => ['codeDocument', 'entreprise', 'civiliteDestinataire', 'nomDestinataire', 'statutDestinataire', 'batiment', 'adresse', 'cpVille', 'emailDestinataire'].includes(f.id));
+      }
+    }
+
+    if (stepId === 'contenu' && selectedTemplate && TEMPLATE_SPECIFIC_FIELDS[selectedTemplate]) {
+      return TEMPLATE_SPECIFIC_FIELDS[selectedTemplate];
+    }
+
+    if (stepId === 'expediteur') {
+      return COMMON_FIELDS.filter(f => f.id === 'signatureExp');
+    }
+
+    return FORM_FIELDS[stepId] || [];
+  }, [selectedTemplate, customFieldsOrder]);
+
+  // Vérifier si tous les champs requis d'une étape sont remplis ET valides
   const isStepValid = useCallback((stepId: StepType): boolean => {
-    const fields = customFieldsOrder[stepId] || FORM_FIELDS[stepId] || [];
+    const fields = getFieldsForStep(stepId);
     const requiredFields = fields.filter(field => field.required);
 
     return requiredFields.every(field => {
       const value = formData[field.id];
-      return value !== undefined && value !== null && value.trim() !== '';
+      // Vérifier que le champ est rempli
+      if (!value || value.trim() === '') {
+        return false;
+      }
+
+      // Validation spécifique pour les emails
+      if (field.id.toLowerCase().includes('email')) {
+        const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+        // Pour la circulaire, accepter plusieurs emails séparés par des virgules
+        if (selectedTemplate === 'circulaire' && field.id === 'emailDestinataire') {
+          const emails = value.split(',').map(e => e.trim()).filter(e => e);
+          return emails.length > 0 && emails.every(email => emailRegex.test(email));
+        }
+
+        return emailRegex.test(value);
+      }
+
+      return true;
     });
-  }, [formData, customFieldsOrder]);
+  }, [formData, getFieldsForStep, selectedTemplate]);
 
   // Vérifier si tous les champs requis du formulaire sont remplis
   const areAllRequiredFieldsFilled = useMemo(() => {
     if (!selectedTemplate) return false;
 
-    return STEPS.every(step => isStepValid(step.id as StepType));
-  }, [selectedTemplate, isStepValid]);
+    return availableSteps.every(step => isStepValid(step.id as StepType));
+  }, [selectedTemplate, availableSteps, isStepValid]);
 
   // Sauvegarder les données du template actuel avant de changer
   const saveCurrentTemplateData = (templateId: string, data: FormData) => {
@@ -80,22 +144,43 @@ const App: React.FC = () => {
   };
 
   // Gérer le changement de template (sauvegarder avant de changer)
-  const handleTemplateChange = useCallback((newTemplateId: string) => {
+  const handleTemplateChange = useCallback((newTemplateId: TemplateId) => {
+    // Vérifier si un document a été généré pour le template actuel
+    const hasGeneratedDocument = generatedWord !== null || pdfBlob !== null;
+
     // Sauvegarder les données du template actuel avant de changer
     if (selectedTemplate && Object.keys(formData).length > 0) {
       console.log('💾 Sauvegarde automatique avant changement de template');
       saveCurrentTemplateData(selectedTemplate, formData);
     }
 
+    // Afficher un toast informatif si un document a été généré
+    if (hasGeneratedDocument && selectedTemplate !== newTemplateId) {
+      showInfo('Changement de template : le document précédent a été effacé. Vos données sont sauvegardées.');
+    }
+
     // Changer de template
     setSelectedTemplate(newTemplateId);
-  }, [selectedTemplate, formData]);
+
+    // Invalider le cache du document généré (évite la contamination entre templates)
+    console.log('🗑️ Invalidation du cache document lors du changement de template');
+    setGeneratedWord(null);
+    setPdfBlob(null);
+  }, [selectedTemplate, formData, generatedWord, pdfBlob, showInfo]);
 
   // Mettre à jour les champs du formulaire quand le template change
   useEffect(() => {
     if (selectedTemplate && TEMPLATE_SPECIFIC_FIELDS[selectedTemplate]) {
       // Ajouter les champs spécifiques au template dans l'étape "contenu"
       FORM_FIELDS.contenu = TEMPLATE_SPECIFIC_FIELDS[selectedTemplate];
+
+      // Pour la circulaire, filtrer les champs de coordonnées
+      if (selectedTemplate === 'circulaire') {
+        FORM_FIELDS.coordonnees = COMMON_FIELDS.filter(f => ['numeroCourrier', 'emailDestinataire'].includes(f.id));
+      } else {
+        // Pour les autres templates, utiliser tous les champs de coordonnées
+        FORM_FIELDS.coordonnees = COMMON_FIELDS.filter(f => ['codeDocument', 'entreprise', 'civiliteDestinataire', 'nomDestinataire', 'statutDestinataire', 'batiment', 'adresse', 'cpVille', 'emailDestinataire'].includes(f.id));
+      }
 
       // Restaurer les données du nouveau template s'il y en a
       const savedData = templateDataStore[selectedTemplate];
@@ -112,21 +197,21 @@ const App: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedTemplate]);
 
+  // État pour tracker les champs invalides (pour affichage en rouge)
+  const [invalidFields, setInvalidFields] = useState<Set<string>>(new Set());
+
+  // État pour tracker les champs supprimés par étape (pour le mode personnalisation)
+  const [removedFieldsByStep, setRemovedFieldsByStep] = useState<Record<string, { field: FormField; originalIndex: number }[]>>({});
+
   // Optimisation: mémoriser handleStepChange pour éviter les re-renders
   const handleStepChange = useCallback((idx: number) => {
-    // Si on avance (idx > currentStepIdx), vérifier que l'étape actuelle est valide
-    // SAUF si on est en mode personnalisation (builder) où on doit pouvoir naviguer librement
-    if (idx > currentStepIdx && !isCustomizing) {
-      const currentStepValid = isStepValid(currentStep.id as StepType);
-      if (!currentStepValid) {
-        showError('Veuillez remplir tous les champs obligatoires avant de continuer');
-        return;
-      }
-    }
-
+    // Permettre la navigation libre entre les étapes
+    // Ne plus bloquer la navigation même si les champs ne sont pas remplis
     setCurrentStepIdx(idx);
     window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, [currentStepIdx, currentStep, isStepValid, showError, isCustomizing]);
+  }, []);
+
+
 
   // Fonction pour extraire les initiales d'un nom
   const getInitials = (fullName: string): string => {
@@ -139,10 +224,107 @@ const App: React.FC = () => {
     return initials;
   };
 
+  // Fonction pour générer un nom de fichier intelligent
+  const generateFilename = useCallback((extension: 'docx' | 'pdf'): string => {
+    let prefix = '';
+    let suffix = '';
+
+    // Récupérer le préfixe selon le template
+    if (selectedTemplate === 'designation') {
+      prefix = 'Designation';
+    } else if (selectedTemplate === 'negociation') {
+      prefix = 'Negociation';
+    } else if (selectedTemplate === 'circulaire') {
+      prefix = 'Circulaire';
+    } else if (selectedTemplate === 'custom') {
+      // Pour custom : utiliser l'objet du document
+      const objet = formData.objet || '';
+      if (objet) {
+        // Extraire le dernier mot significatif de l'objet (ex: "Lettre de recommandation" -> "Recommandation")
+        const words = objet.trim().split(/\s+/);
+        const lastWord = words[words.length - 1];
+        // Capitaliser la première lettre
+        prefix = lastWord.charAt(0).toUpperCase() + lastWord.slice(1).toLowerCase();
+      } else {
+        prefix = 'Document';
+      }
+    } else {
+      prefix = 'Document';
+    }
+
+    // Récupérer le suffixe selon le template
+    if (selectedTemplate === 'circulaire') {
+      // Pour circulaire : utiliser numeroCourrier
+      const numeroCourrier = formData.numeroCourrier || '';
+      suffix = numeroCourrier.trim() || new Date().getTime().toString();
+    } else {
+      // Pour les autres templates : nomDestinataire en priorité, sinon codeDocument, sinon timestamp
+      const recipientName = formData.nomDestinataire || '';
+      const codeDocument = formData.codeDocument || '';
+
+      if (recipientName.trim()) {
+        // Nettoyer le nom du destinataire (enlever espaces, convertir accents, enlever caractères spéciaux)
+        suffix = recipientName
+          .trim()
+          .normalize('NFD')  // Décomposer les caractères accentués
+          .replace(/[\u0300-\u036f]/g, '')  // Enlever les accents
+          .replace(/\s+/g, '')  // Enlever les espaces
+          .replace(/[^a-zA-Z0-9_-]/g, '');  // Enlever les caractères spéciaux
+      } else if (codeDocument.trim()) {
+        // Utiliser le code document tel quel (déjà un code propre)
+        suffix = codeDocument.trim();
+      } else {
+        // Fallback : timestamp
+        suffix = new Date().getTime().toString();
+      }
+    }
+
+    return `${prefix}_${suffix}.${extension}`;
+  }, [selectedTemplate, formData]);
+
+  // Gestion du swipe mobile
+  const minSwipeDistance = 50;
+
+  const onTouchStart = (e: React.TouchEvent) => {
+    setTouchEnd(null);
+    setTouchStart(e.targetTouches[0].clientX);
+  };
+
+  const onTouchMove = (e: React.TouchEvent) => {
+    setTouchEnd(e.targetTouches[0].clientX);
+  };
+
+  const onTouchEnd = () => {
+    if (!touchStart || !touchEnd) return;
+
+    const distance = touchStart - touchEnd;
+    const isLeftSwipe = distance > minSwipeDistance;
+    const isRightSwipe = distance < -minSwipeDistance;
+
+    if (isLeftSwipe && !isLastStep) {
+      // Swipe gauche = page suivante (navigation libre)
+      handleStepChange(currentStepIdx + 1);
+    }
+
+    if (isRightSwipe && !isFirstStep) {
+      // Swipe droite = page précédente
+      handleStepChange(currentStepIdx - 1);
+    }
+  };
+
   // Optimisation: mémoriser handleInputChange
   const handleInputChange = useCallback((key: string, value: string) => {
     setFormData(prev => {
       const newData = { ...prev, [key]: value };
+
+      // Retirer le champ de la liste des invalides si l'utilisateur le remplit
+      if (value && value.trim() !== '') {
+        setInvalidFields(prevInvalid => {
+          const newSet = new Set(prevInvalid);
+          newSet.delete(key);
+          return newSet;
+        });
+      }
 
       // Auto-génération du code document depuis signatureExp
       if (key === 'signatureExp' && value) {
@@ -151,10 +333,7 @@ const App: React.FC = () => {
           const year = new Date().getFullYear();
           const randomNum = String(Math.floor(Math.random() * 1000)).padStart(3, '0');
           newData.codeDocument = `${initials}-${year}-${randomNum}`;
-          // Auto-génération du numéro de recommandé pour le template designation
-          if (selectedTemplate === 'designation') {
-            newData.numeroCourrier = `${initials}-${year}-${randomNum}`;
-          }
+          // Le numéro de recommandé n'est plus auto-généré, c'est un champ normal obligatoire
         }
       }
 
@@ -174,15 +353,58 @@ const App: React.FC = () => {
     }
   }, [selectedTemplate]);
 
-  // Nettoyer les données du formulaire (remplacer undefined/null par des chaînes vides)
+  // Obtenir tous les IDs de champs valides pour le template actuel
+  const getValidFieldIds = useCallback((): string[] => {
+    if (!selectedTemplate) return [];
+
+    const fieldIds: string[] = [];
+
+    // Récupérer les champs de toutes les étapes disponibles
+    availableSteps.forEach(step => {
+      const fields = getFieldsForStep(step.id as StepType);
+      fields.forEach(field => {
+        if (!fieldIds.includes(field.id)) {
+          fieldIds.push(field.id);
+        }
+      });
+    });
+
+    // Toujours inclure templateType et templateName
+    fieldIds.push('templateType', 'templateName');
+
+    return fieldIds;
+  }, [selectedTemplate, availableSteps, getFieldsForStep]);
+
+  // Nettoyer les données du formulaire (supprimer les valeurs vides/undefined/null ET filtrer selon le template)
   const cleanFormData = useCallback((data: FormData): Record<string, string> => {
     const cleaned: Record<string, string> = {};
+    const validFieldIds = getValidFieldIds();
+
     Object.keys(data).forEach(key => {
+      // Filtrer uniquement les champs valides pour ce template
+      if (!validFieldIds.includes(key)) {
+        console.log(`🚫 Champ "${key}" ignoré (non pertinent pour ${selectedTemplate})`);
+        return;
+      }
+
       const value = data[key];
-      cleaned[key] = (value !== undefined && value !== null && value !== '') ? String(value) : '';
+
+      // Ignorer les valeurs undefined, null ou chaînes vides
+      // Cela évite d'envoyer des champs vides au template Word
+      if (value === undefined || value === null || value === '') {
+        return;
+      }
+
+      // Ne garder que les valeurs non vides (après trim)
+      const stringValue = String(value).trim();
+      if (stringValue !== '') {
+        cleaned[key] = stringValue;
+      }
     });
+
+    console.log(`✅ Données nettoyées pour ${selectedTemplate}:`, cleaned);
     return cleaned;
-  }, []);
+  }, [selectedTemplate, getValidFieldIds]);
 
   // Créer un hash des données pour le cache
   const getDataHash = useCallback((data: FormData): string => {
@@ -208,27 +430,22 @@ const App: React.FC = () => {
   }, [selectedTemplate]);
 
   const toggleCustomization = useCallback(() => {
-    setIsCustomizing(prev => {
-      const newValue = !prev;
-
-      // Si on désactive le mode personnalisation, vérifier si on doit revenir à la page 1
-      if (prev && !newValue) {
-        // Si on n'est pas sur la page 1 et que l'étape actuelle n'est pas valide, revenir à la page 1
-        if (currentStepIdx > 0 && !isStepValid(currentStep.id as StepType)) {
-          setCurrentStepIdx(0);
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        }
-      }
-
-      return newValue;
-    });
-  }, [currentStepIdx, currentStep, isStepValid]);
+    setIsCustomizing(prev => !prev);
+  }, []);
 
   const handleFieldsReorder = (stepId: string, newFields: FormField[]) => {
     console.log('🔄 Réorganisation des champs pour', stepId, newFields);
     setCustomFieldsOrder(prev => ({
       ...prev,
       [stepId]: newFields
+    }));
+  };
+
+  const handleRemovedFieldsChange = (stepId: string, removedFields: { field: FormField; originalIndex: number }[]) => {
+    console.log('🗑️ Champs supprimés pour', stepId, removedFields);
+    setRemovedFieldsByStep(prev => ({
+      ...prev,
+      [stepId]: removedFields
     }));
   };
 
@@ -258,12 +475,55 @@ const App: React.FC = () => {
       }
   };
 
+  // Fonction pour valider et marquer les champs invalides
+  const validateAndMarkInvalidFields = useCallback(() => {
+    const invalid = new Set<string>();
+
+    availableSteps.forEach(step => {
+      const fields = getFieldsForStep(step.id as StepType);
+      const requiredFields = fields.filter(field => field.required);
+
+      requiredFields.forEach(field => {
+        const value = formData[field.id];
+
+        // Vérifier si le champ est vide
+        if (!value || value.trim() === '') {
+          invalid.add(field.id);
+          return;
+        }
+
+        // Validation spécifique pour les emails
+        if (field.id.toLowerCase().includes('email')) {
+          const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+          // Pour la circulaire, accepter plusieurs emails séparés par des virgules
+          if (selectedTemplate === 'circulaire' && field.id === 'emailDestinataire') {
+            const emails = value.split(',').map(e => e.trim()).filter(e => e);
+            const allValid = emails.every(email => emailRegex.test(email));
+            if (!allValid || emails.length === 0) {
+              invalid.add(field.id);
+            }
+          } else {
+            // Pour les autres templates, un seul email
+            if (!emailRegex.test(value)) {
+              invalid.add(field.id);
+            }
+          }
+        }
+      });
+    });
+
+    setInvalidFields(invalid);
+    return invalid.size === 0;
+  }, [formData, getFieldsForStep, availableSteps]);
+
   const handlePreview = useCallback(async () => {
     if (isGenerating || !selectedTemplate) return;
 
     // Vérifier que tous les champs requis sont remplis
     if (!areAllRequiredFieldsFilled) {
-      showError('Veuillez remplir tous les champs obligatoires avant de prévisualiser');
+      validateAndMarkInvalidFields();
+      showError('Veuillez remplir tous les champs obligatoires (astérisque en rouge *) avant de générer le document');
       return;
     }
 
@@ -327,7 +587,8 @@ const App: React.FC = () => {
 
     // Vérifier que tous les champs requis sont remplis
     if (!areAllRequiredFieldsFilled) {
-      showError('Veuillez remplir tous les champs obligatoires avant de télécharger');
+      validateAndMarkInvalidFields();
+      showError('Veuillez remplir tous les champs obligatoires (astérisque en rouge *) avant de télécharger le document');
       return;
     }
 
@@ -359,7 +620,7 @@ const App: React.FC = () => {
       }
 
       const blob = base64ToBlob(wordBase64);
-      const filename = `document_${selectedTemplate}_${new Date().getTime()}.docx`;
+      const filename = generateFilename('docx');
       downloadBlob(blob, filename);
       showSuccess('Document Word téléchargé avec succès !');
     } catch (error) {
@@ -368,14 +629,15 @@ const App: React.FC = () => {
     } finally {
       setIsGenerating(false);
     }
-  }, [isGenerating, selectedTemplate, formData, generatedWord, documentCache, getDataHash, cleanFormData, showSuccess, showError, areAllRequiredFieldsFilled]);
+  }, [isGenerating, selectedTemplate, formData, generatedWord, documentCache, getDataHash, cleanFormData, showSuccess, showError, areAllRequiredFieldsFilled, generateFilename]);
 
   const handleDownloadPdf = useCallback(async () => {
     if (isGenerating || !selectedTemplate) return;
 
     // Vérifier que tous les champs requis sont remplis
     if (!areAllRequiredFieldsFilled) {
-      showError('Veuillez remplir tous les champs obligatoires avant de télécharger le PDF');
+      validateAndMarkInvalidFields();
+      showError('Veuillez remplir tous les champs obligatoires (astérisque en rouge *) avant de télécharger le PDF');
       return;
     }
 
@@ -412,23 +674,24 @@ const App: React.FC = () => {
         setPdfBlob(blob);
       }
 
-      const filename = `document_${selectedTemplate}_${new Date().getTime()}.pdf`;
+      const filename = generateFilename('pdf');
       downloadBlob(blob, filename);
-      showSuccess('Document PDF téléchargé avec succès !');
+      showSuccess('Document PDF téléchargé avec succès ! Vérifiez vos téléchargements.', 5000);
     } catch (error) {
       showError(`Erreur lors de la conversion PDF : ${error instanceof Error ? error.message : 'Erreur inconnue'}`);
       console.error(error);
     } finally {
       setIsGenerating(false);
     }
-  }, [isGenerating, selectedTemplate, formData, pdfBlob, generatedWord, documentCache, getDataHash, cleanFormData, showSuccess, showError, areAllRequiredFieldsFilled]);
+  }, [isGenerating, selectedTemplate, formData, pdfBlob, generatedWord, documentCache, getDataHash, cleanFormData, showSuccess, showError, areAllRequiredFieldsFilled, generateFilename]);
 
   const handleSendEmail = async (emails: string[], customMessage: string) => {
     if (isSending) return;
 
     // Vérifier que tous les champs requis sont remplis
     if (!areAllRequiredFieldsFilled) {
-      showError('Veuillez remplir tous les champs obligatoires avant de partager');
+      validateAndMarkInvalidFields();
+      showError('Veuillez remplir tous les champs obligatoires (astérisque en rouge *) avant de partager le document');
       return;
     }
 
@@ -483,7 +746,11 @@ const App: React.FC = () => {
         ...cleanFormData(formData),
         emailEnvoi: emails.join(', ') // Joindre les emails avec des virgules pour n8n
       };
-      await sendEmailWithPdf(data, pdfBase64, customMessage);
+
+      // Générer le nom de fichier intelligent
+      const filename = generateFilename('pdf');
+
+      await sendEmailWithPdf(data, pdfBase64, customMessage, filename);
 
       showSuccess('Email envoyé avec succès !');
       setShowShare(false);
@@ -496,7 +763,7 @@ const App: React.FC = () => {
   };
 
   return (
-    <div className="flex h-screen overflow-hidden bg-[#2f2f2f] text-[#1c1b1f]">
+    <div className="flex h-screen overflow-hidden bg-[#2f2f2f] dark:bg-[rgb(18,18,18)] text-[#1c1b1f] dark:text-white">
       {/* Sidebar */}
       <Sidebar
         templates={TEMPLATES}
@@ -504,21 +771,25 @@ const App: React.FC = () => {
         onSelect={handleTemplateChange}
         isOpenMobile={isSidebarOpen}
         setIsOpenMobile={setIsSidebarOpen}
+        onDesktopCollapseChange={(collapsed) => setSidebarWidth(collapsed ? 88 : 280)}
+        showSuccess={showSuccess}
       />
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col h-full overflow-hidden relative">
         <Header
           onPreview={handlePreview}
-          onDownload={handleDownload}
+          onDownload={handleDownloadPdf}
           onShare={() => {
             if (!areAllRequiredFieldsFilled) {
-              showError('Veuillez remplir tous les champs obligatoires avant de partager');
+              validateAndMarkInvalidFields();
+              showError('Veuillez remplir tous les champs obligatoires (astérisque en rouge *) avant de partager le document');
               return;
             }
             setShowShare(true);
           }}
           hasData={hasData && areAllRequiredFieldsFilled}
+          sidebarWidth={sidebarWidth}
         />
 
         <main className="flex-1 overflow-y-auto pb-8 px-4 md:px-8 lg:px-12 scroll-smooth pt-20">
@@ -530,7 +801,7 @@ const App: React.FC = () => {
                 <span className="material-icons text-[#e062b1] text-4xl">edit_document</span>
               </div>
               <div>
-                <h1 className="text-4xl font-bold text-white drop-shadow-md">Génération de document</h1>
+                <h1 className="text-4xl font-bold text-white drop-shadow-md">Génération de documents</h1>
                 <p className="text-white/70 text-lg mt-1">
                    {selectedTemplate
                      ? `Modèle sélectionné : ${TEMPLATES.find(t => t.id === selectedTemplate)?.title}`
@@ -541,11 +812,16 @@ const App: React.FC = () => {
 
             {/* Floating Navigation Bar - IMPROVED MD3 Expressive */}
             <div className="sticky top-6 z-30 mb-10 mx-auto max-w-6xl px-1">
-               <div className="bg-white/90 dark:bg-[#2f2f2f]/90 backdrop-blur-2xl rounded-[2.5rem] shadow-[0_8px_32px_rgba(0,0,0,0.12)] border border-white/40 dark:border-white/10 p-2.5 flex flex-col md:flex-row items-center justify-between gap-3 transition-all duration-300 hover:shadow-[0_12px_40px_rgba(0,0,0,0.18)] hover:scale-[1.005] ring-1 ring-black/5 dark:ring-white/5 transform-gpu will-change-transform">
+               <div className="bg-white/90 dark:bg-[#2f2f2f]/90 backdrop-blur-2xl rounded-[2.5rem] shadow-[0_8px_32px_rgba(0,0,0,0.12)] border border-white/40 dark:border-white/10 p-2.5 flex flex-col md:flex-row items-center justify-between gap-3 transition-all duration-300 hover:shadow-[0_12px_40px_rgba(0,0,0,0.18)] hover:scale-[1.005] ring-1 ring-black/5 dark:ring-white/5 transform-gpu will-change-transform overflow-hidden">
 
                   {/* Step Indicators */}
-                  <div className="flex items-center gap-2 w-full md:w-auto px-1 py-1">
-                    {STEPS.map((step, idx) => {
+                  <div
+                    className="flex items-center gap-1 md:gap-2 w-full md:w-auto px-1 py-1 overflow-x-auto scrollbar-thin scrollbar-mobile-hidden"
+                    onTouchStart={onTouchStart}
+                    onTouchMove={onTouchMove}
+                    onTouchEnd={onTouchEnd}
+                  >
+                    {availableSteps.map((step, idx) => {
                       const isActive = currentStepIdx === idx;
                       const isCompleted = currentStepIdx > idx;
 
@@ -554,9 +830,9 @@ const App: React.FC = () => {
                           key={step.id}
                           onClick={() => handleStepChange(idx)}
                           className={`
-                            relative group flex items-center gap-3 px-2 py-2 rounded-full transition-all duration-500 ease-[cubic-bezier(0.2,0,0,1)] select-none
+                            relative group flex items-center gap-2 md:gap-3 px-2 py-2 rounded-full transition-all duration-500 ease-[cubic-bezier(0.2,0,0,1)] select-none
                             ${isActive
-                               ? 'bg-[#ffecf8] dark:bg-[#4a1a36] pr-6 flex-grow md:flex-grow-0 ring-1 ring-[#ffd8ec] dark:ring-[#a84383]'
+                               ? 'bg-[#ffecf8] dark:bg-[#4a1a36] pr-3 md:pr-6 flex-grow md:flex-grow-0 ring-1 ring-[#ffd8ec] dark:ring-[#a84383]'
                                : 'flex-shrink-0'}
                           `}
                         >
@@ -565,18 +841,18 @@ const App: React.FC = () => {
                              ${isActive
                                ? 'bg-[#2a2a2a] dark:bg-white text-white dark:text-[#2a2a2a] scale-100 rotate-0 shadow-md'
                                : isCompleted
-                                 ? 'bg-[#2a2a2a] text-white scale-90 group-hover:scale-100'
+                                 ? 'bg-[#2a2a2a] dark:bg-[#a84383] text-white scale-90 group-hover:scale-100'
                                  : 'bg-gray-100 dark:bg-gray-700 text-gray-400 dark:text-gray-400 scale-90 group-hover:text-gray-600 dark:group-hover:text-gray-200 group-hover:scale-100 group-hover:shadow-md'}
                            `}>
                              {isCompleted ? <span className="material-icons text-lg animate-[fadeIn_0.3s]">check</span> : idx + 1}
                            </div>
 
                            <div className={`flex flex-col items-start transition-all duration-500 overflow-hidden ${isActive ? 'w-auto opacity-100 translate-x-0' : 'w-0 opacity-0 -translate-x-4'}`}>
-                             <span className="font-bold text-sm text-[#2f2f2f] dark:text-white whitespace-nowrap leading-none mb-1">
+                             <span className="font-bold text-sm text-[#2f2f2f] dark:text-white leading-none mb-1 max-w-[80px] md:max-w-none truncate">
                                {step.label}
                              </span>
                              <span className="text-[10px] text-gray-500 dark:text-gray-300 font-medium whitespace-nowrap leading-none uppercase tracking-wide">
-                               Étape {idx + 1}/{STEPS.length}
+                               Étape {idx + 1}/{availableSteps.length}
                              </span>
                            </div>
                         </button>
@@ -585,13 +861,13 @@ const App: React.FC = () => {
                   </div>
 
                   {/* Divider - Desktop Only */}
-                  <div className="hidden md:block w-px h-10 bg-gradient-to-b from-transparent via-gray-200 to-transparent mx-2"></div>
+                  <div className="hidden md:block w-px h-10 bg-gradient-to-b from-transparent via-[#9da3af] to-transparent mx-2"></div>
 
                   {/* Actions Area */}
                   <div className="flex items-center justify-between w-full md:w-auto gap-3 md:gap-4 pl-1 md:pl-0">
-                     
+
                      {/* Utilities Group */}
-                     <div className="flex items-center gap-1 bg-gray-50/80 rounded-full p-1 border border-gray-100/50">
+                     <div className="flex items-center gap-1 bg-gray-50/80 dark:bg-[#1a1a1a]/80 rounded-full p-1 border border-gray-100/50 dark:border-gray-800/50 flex-shrink-0">
                        {/* Bouton Personnaliser (uniquement pour template custom) */}
                        {selectedTemplate === 'custom' && (
                          <button
@@ -599,7 +875,7 @@ const App: React.FC = () => {
                            className={`w-10 h-10 flex items-center justify-center rounded-full transition-all duration-300 group
                              ${isCustomizing
                                ? 'bg-[#3b5265] text-white shadow-md'
-                               : 'text-gray-400 hover:text-[#3b5265] hover:bg-white'}
+                               : 'text-gray-400 hover:text-[#3b5265] hover:bg-white dark:hover:bg-[#2f2f2f]'}
                            `}
                            title="Personnaliser les champs"
                          >
@@ -611,30 +887,38 @@ const App: React.FC = () => {
 
                        <button
                          onClick={clearData}
-                         className="w-10 h-10 flex items-center justify-center rounded-full text-gray-400 hover:text-[#e04142] hover:bg-white transition-all duration-300 group"
+                         className={`w-10 h-10 flex items-center justify-center rounded-full transition-all duration-300 group ${
+                           !hasNonEmptyData
+                             ? 'text-[rgb(156,163,175)] cursor-default'
+                             : 'text-[#aa4584] hover:text-[#8b3569] hover:bg-white dark:hover:bg-[#2f2f2f]'
+                         }`}
                          title="Effacer tout"
+                         disabled={!hasNonEmptyData}
                        >
-                         <span className="material-icons text-[20px] group-hover:scale-110 transition-transform">delete_sweep</span>
+                         <span className={`material-icons text-[20px] transition-transform ${hasNonEmptyData ? 'group-hover:scale-110' : ''}`}>delete_sweep</span>
                        </button>
-                       <button
-                         onClick={fillTestData}
-                         className="w-10 h-10 flex items-center justify-center rounded-full text-gray-400 hover:text-[#0072ff] hover:bg-white transition-all duration-300 group"
-                         title="Données de test"
-                       >
-                         <span className="material-icons text-[20px] group-hover:scale-110 transition-transform">casino</span>
-                       </button>
+                       {/* Bouton données de test */}
+                       {false && (
+                         <button
+                           onClick={fillTestData}
+                           className="w-10 h-10 flex items-center justify-center rounded-full text-gray-400 hover:text-[#0072ff] hover:bg-white dark:hover:bg-[#2f2f2f] transition-all duration-300 group"
+                           title="Données de test"
+                         >
+                           <span className="material-icons text-[20px] group-hover:scale-110 transition-transform">casino</span>
+                         </button>
+                       )}
                      </div>
 
                      {/* Navigation Group */}
-                     <div className="flex items-center gap-2">
-                       <button 
+                     <div className="flex items-center gap-2 flex-shrink-0">
+                       <button
                          onClick={() => handleStepChange(currentStepIdx - 1)}
                          disabled={isFirstStep}
                          className={`
-                           h-12 px-4 rounded-full flex items-center justify-center gap-2 transition-all duration-300
-                           ${isFirstStep 
-                             ? 'text-gray-300 cursor-not-allowed' 
-                             : 'text-[#1c1b1f] hover:bg-gray-100 active:scale-95 font-medium'}
+                           h-12 px-4 rounded-full flex items-center justify-center gap-2 transition-all duration-300 flex-shrink-0
+                           ${isFirstStep
+                             ? 'text-gray-300 dark:text-gray-600 cursor-not-allowed'
+                             : 'text-[#1c1b1f] dark:text-white hover:bg-gray-100 dark:hover:bg-white/10 active:scale-95 font-medium'}
                          `}
                        >
                           <span className="material-icons">arrow_back</span>
@@ -643,14 +927,13 @@ const App: React.FC = () => {
 
                        <button
                          onClick={() => handleStepChange(currentStepIdx + 1)}
-                         disabled={isLastStep || (!isCustomizing && !isStepValid(currentStep.id as StepType))}
+                         disabled={isLastStep}
                          className={`
-                           h-12 px-6 rounded-full flex items-center justify-center gap-2 shadow-lg hover:shadow-xl hover:shadow-[#a84383]/30 transition-all duration-300
-                           ${isLastStep || (!isCustomizing && !isStepValid(currentStep.id as StepType))
-                             ? 'bg-gray-100 text-gray-300 cursor-not-allowed shadow-none'
-                             : 'bg-[#a84383] text-white active:scale-95'}
+                           h-12 px-6 rounded-full flex items-center justify-center gap-2 shadow-lg hover:shadow-xl hover:shadow-[#a84383]/30 dark:hover:shadow-[#e062b1]/30 transition-all duration-300 flex-shrink-0
+                           ${isLastStep
+                             ? 'bg-gray-100 dark:bg-gray-800 text-gray-300 cursor-not-allowed shadow-none'
+                             : 'bg-[#a84383] dark:bg-[#e062b1] text-white active:scale-95'}
                          `}
-                         title={!isCustomizing && !isStepValid(currentStep.id as StepType) ? 'Veuillez remplir tous les champs obligatoires' : ''}
                        >
                           <span className="font-bold text-sm hidden sm:inline">Suivant</span>
                           <span className="material-icons text-sm">arrow_forward</span>
@@ -667,8 +950,15 @@ const App: React.FC = () => {
                   data={formData}
                   onChange={handleInputChange}
                   isCustomizing={isCustomizing && selectedTemplate === 'custom'}
-                  customFields={customFieldsOrder[currentStep.id]}
+                  customFields={getFieldsForStep(currentStep.id as StepType)}
                   onFieldsReorder={(newFields) => handleFieldsReorder(currentStep.id, newFields)}
+                  invalidFields={invalidFields}
+                  removedFields={removedFieldsByStep[currentStep.id] || []}
+                  onRemovedFieldsChange={(removedFields) => handleRemovedFieldsChange(currentStep.id, removedFields)}
+                  showInfo={showInfo}
+                  showSuccess={showSuccess}
+                  showError={showError}
+                  selectedTemplate={selectedTemplate}
                />
                
                {isLastStep && (
@@ -679,8 +969,6 @@ const App: React.FC = () => {
                        icon="visibility"
                        className="py-4 px-8 text-lg rounded-[2rem] shadow-xl hover:shadow-2xl hover:shadow-[#a84383]/20"
                        onClick={handlePreview}
-                       disabled={!areAllRequiredFieldsFilled}
-                       title={!areAllRequiredFieldsFilled ? 'Veuillez remplir tous les champs obligatoires' : ''}
                      />
                   </div>
                )}
@@ -736,6 +1024,9 @@ const App: React.FC = () => {
           onClose={hideToast}
         />
       )}
+
+      {/* Update Notification */}
+      <UpdateNotification checkInterval={5 * 60 * 1000} />
 
     </div>
   );

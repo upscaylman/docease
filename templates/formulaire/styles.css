@@ -1,4 +1,13 @@
 /* Global Base Styles */
+html {
+  /* Support pour tous les navigateurs mobiles */
+  height: 100vh;
+  height: 100dvh; /* Dynamic Viewport Height - s'adapte au clavier virtuel et barre d'adresse */
+  height: 100svh; /* Small Viewport Height - fallback pour certains navigateurs */
+  width: 100vw;
+  overflow: hidden;
+}
+
 body {
   font-family: 'Roboto', sans-serif;
   margin: 0;
@@ -9,12 +18,63 @@ body {
   overflow-x: hidden;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  /* Hauteur proportionnelle au device */
+  height: 100vh;
+  height: 100dvh;
+  height: 100svh;
+  width: 100vw;
+}
+
+/* Dark mode body background */
+.dark body {
+  background: rgb(18 18 18 / var(--tw-bg-opacity, 1));
 }
 
 @keyframes gradient {
   0% { background-position: 0% 50%; }
   50% { background-position: 100% 50%; }
   100% { background-position: 0% 50%; }
+}
+
+/* Mobile - Hauteur adaptative pour gérer le clavier virtuel et la barre d'adresse */
+@media (max-width: 767px) {
+  html {
+    /* Utiliser dvh pour s'adapter dynamiquement au clavier virtuel */
+    height: 100vh;
+    height: 100dvh; /* Dynamic Viewport Height - s'adapte au clavier */
+    height: 100svh; /* Small Viewport Height - fallback */
+    width: 100vw;
+    overflow: hidden;
+  }
+
+  body {
+    height: 100vh;
+    height: 100dvh;
+    height: 100svh;
+    width: 100vw;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    padding: 0;
+  }
+
+  /* Assurer que le conteneur principal prend toute la hauteur */
+  #root {
+    height: 100%;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  /* Le conteneur flex principal doit prendre toute la hauteur */
+  #root > div {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
 }
 
 /* Custom Scrollbar */
@@ -84,11 +144,11 @@ body {
   background: transparent;
 }
 .custom-scrollbar::-webkit-scrollbar-thumb {
-  background: rgba(0, 0, 0, 0.1);
+  background: #be8bac;
   border-radius: 3px;
 }
 .custom-scrollbar::-webkit-scrollbar-thumb:hover {
-  background: rgba(0, 0, 0, 0.2);
+  background: #a84383;
 }
 
 /* Hide scrollbar for Chrome, Safari and Opera */
@@ -99,6 +159,17 @@ body {
 .no-scrollbar {
   -ms-overflow-style: none;  /* IE and Edge */
   scrollbar-width: none;  /* Firefox */
+}
+
+/* Hide scrollbar on mobile - only show when actually scrolling */
+@media (max-width: 768px) {
+  .scrollbar-mobile-hidden::-webkit-scrollbar {
+    display: none;
+  }
+  .scrollbar-mobile-hidden {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
 }
 
 /* Animations Helpers */
